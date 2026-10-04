@@ -32,7 +32,7 @@ from .scraper import (
     resolve_app_id,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "create_scraper",
