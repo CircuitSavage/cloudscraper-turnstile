@@ -29,7 +29,7 @@ pip install requests
 - **(b) Pass-through** - a non-challenge 200 response is returned unchanged and
   Peak is never called.
 - **(c) Turnstile solve + retry** - a 403 Turnstile page triggers a Peak call
-  with the correct body (`task_type=turnstiletask`, extracted `sitekey`, `url`),
+  with the correct body (`task_type=turnstiletaskproxyless` with no proxy, `turnstiletask` with one, extracted `sitekey`, `url`),
   the token is injected as the `cf-turnstile-response` form field, the challenge
   form is resubmitted, and the final real page is returned.
 - **(d) 5s interstitial** - a 503 "Just a moment" page triggers a

@@ -13,11 +13,26 @@ from typing import Optional
 import requests
 
 DEFAULT_API_URL = "https://api.peak.fo/solve"
+USER_AGENT = (
+    "cloudscraper-turnstile/0.2.3 "
+    "(+https://github.com/CircuitSavage/cloudscraper-turnstile)"
+)
 
-# task_type sent to Peak for the interactive Turnstile widget challenge.
+# task_type sent to Peak for a Turnstile solve through the caller's proxy.
 TASK_TURNSTILE = "turnstiletask"
+# task_type for a Turnstile solve with no proxy. Peak's API refuses
+# "turnstiletask" when the proxy field is absent, so this is the no-proxy task.
+TASK_TURNSTILE_PROXYLESS = "turnstiletaskproxyless"
 # task_type for the non-interactive "Just a moment..." 5s interstitial.
+# Peak requires a proxy for this one in every case.
 TASK_CLOUDFLARE_5S = "cloudflare5stask"
+
+NO_PROXY_5S_MESSAGE = (
+    "The Cloudflare 5s challenge needs a proxy. Peak's cloudflare5stask "
+    "requires one, and the cf_clearance cookie only works from the IP that "
+    "earned it. Pass create_scraper(proxy='http://user:pass@ip:port') or set "
+    "scraper.proxies."
+)
 
 
 class PeakError(RuntimeError):
@@ -35,13 +50,16 @@ def build_turnstile_payload(
 ) -> dict:
     """Build the JSON body for a Turnstile solve.
 
-    ``proxy`` and the optional ``cData`` / ``action`` / ``pagedata`` fields are
-    omitted entirely when not provided, per the Peak contract. ``app_id`` is the
+    The task follows the proxy: ``turnstiletask`` when ``proxy`` is set,
+    ``turnstiletaskproxyless`` when it is not (Peak answers the proxied task
+    with HTTP 400 if the proxy is missing). ``proxy`` and the optional
+    ``cData`` / ``action`` / ``pagedata`` fields are omitted entirely when not
+    provided. ``app_id`` is the
     optional Peak app id used for developer revenue share; when set it is sent
     as ``appId``. It only affects who is credited, never the solve result.
     """
     payload = {
-        "task_type": TASK_TURNSTILE,
+        "task_type": TASK_TURNSTILE if proxy else TASK_TURNSTILE_PROXYLESS,
         "sitekey": sitekey,
         "url": url,
     }
@@ -117,6 +135,7 @@ class PeakClient:
                 headers={
                     "Content-Type": "application/json",
                     "X-API-Key": self.api_key,
+                    "User-Agent": USER_AGENT,
                 },
                 timeout=self.timeout,
             )
@@ -173,9 +192,13 @@ class PeakClient:
 
         Returns the full ``data`` dict from Peak, which carries a ``cookies``
         map (with ``cf_clearance``) and optionally ``headers`` / ``user_agent``
-        to reuse on the crawl session.
+        to reuse on the crawl session. Raises :class:`PeakError` before any
+        network call when there is no proxy, since Peak requires one here.
         """
+        proxy = proxy or self.proxy
+        if not proxy:
+            raise PeakError(NO_PROXY_5S_MESSAGE)
         payload = build_cloudflare5s_payload(
-            url, proxy=proxy or self.proxy, app_id=app_id or self.app_id
+            url, proxy=proxy, app_id=app_id or self.app_id
         )
         return self._check(self._post(payload))

@@ -37,8 +37,14 @@ _SITEKEY_ATTR = re.compile(r"""data-sitekey\s*=\s*["']([^"']+)["']""", re.I)
 _SITEKEY_JS = re.compile(r"""(?:sitekey|render)\s*[:=]\s*["']([^"']+)["']""", re.I)
 # data-cdata="..." / cData: "..."
 _CDATA = re.compile(r"""(?:data-cdata|cdata|cData)\s*[:=]\s*["']([^"']+)["']""", re.I)
-# data-action="..." / action: "..."
-_ACTION = re.compile(r"""(?:data-action|action)\s*[:=]\s*["']([^"']+)["']""", re.I)
+# data-action="..." on the widget div, or action: "..." in a render() call.
+# A bare action="..." is the HTML form target, not the Turnstile action, so
+# the attribute form must carry the data- prefix and the JS form needs a colon.
+_ACTION = re.compile(
+    r"""(?:data-action\s*=|(?<![\w-])action\s*:)\s*["']([^"']+)["']""", re.I
+)
+# Cloudflare allows up to 32 characters of [A-Za-z0-9_-] for the action.
+_ACTION_VALUE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 # data-pagedata / chlPageData
 _PAGEDATA = re.compile(
     r"""(?:data-pagedata|pagedata|chlPageData)\s*[:=]\s*["']([^"']+)["']""", re.I
@@ -106,7 +112,7 @@ def extract_turnstile_fields(body_text: str) -> dict:
     if cdata:
         fields["cdata"] = cdata
     action = _first(_ACTION, body_text)
-    if action:
+    if action and _ACTION_VALUE.match(action):
         fields["action"] = action
     pagedata = _first(_PAGEDATA, body_text)
     if pagedata:

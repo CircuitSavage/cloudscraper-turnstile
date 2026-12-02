@@ -122,6 +122,8 @@ scraper = cloudscraper.create_scraper(
 
 If you set `scraper.proxies` the requests way instead, the solve uses that proxy too.
 
+A Turnstile widget solves with or without a proxy, at the same price. The 5s "Just a moment" page needs one.
+
 ### Earn with your app ID
 
 Pass your Peak app id and you earn 5% of every solve this tool makes, paid as solve credit. The `app_id` is optional and only changes who is credited, never whether or how fast a challenge is solved. Create one at [peak.fo/dashboard/developer](https://peak.fo/dashboard/developer); details at [peak.fo/earn](https://peak.fo/earn).
@@ -145,8 +147,8 @@ scraper = cloudscraper.create_scraper(
 | `captcha={"provider": ..., "api_key": ...}` | Supported. `provider: "peak"` is native; the `api_key` is read regardless. |
 | `browser=`, `delay=`, `interpreter=`, `allow_brotli=`, `debug=` | Accepted, never raise. `debug=True` prints solve steps. |
 | Legacy IUAM JS-math challenge | Handled by Cloudflare's own retry path; not the focus. |
-| Cloudflare Turnstile | **Solved** via Peak (`turnstiletask`). |
-| Cloudflare 5s "Just a moment" / managed | **Solved** via Peak (`cloudflare5stask`). |
+| Cloudflare Turnstile | **Solved** via Peak (`turnstiletask` with a proxy, `turnstiletaskproxyless` without). |
+| Cloudflare 5s "Just a moment" / managed | **Solved** via Peak (`cloudflare5stask`). Needs a proxy. |
 
 ## cloudscraper vs cloudscraper-turnstile
 
@@ -154,8 +156,8 @@ scraper = cloudscraper.create_scraper(
 | --- | --- | --- |
 | Legacy IUAM JS-math | Yes | Yes |
 | Cloudflare Turnstile | No (hands off to a paid API you must wire up) | **Yes** |
-| 5s "Just a moment" interstitial | No (no JS engine) | **Yes** |
-| Managed challenge | No | **Yes** |
+| 5s "Just a moment" interstitial | No (no JS engine) | **Yes** (with a proxy) |
+| Managed challenge | No | **Yes** (with a proxy) |
 | `requests.Session` drop-in | Yes | Yes |
 | Actively maintained | No (last release 2023) | Yes |
 
@@ -177,7 +179,7 @@ Not on its own. cloudscraper never solved Turnstile itself; it only added hooks 
 No. This is a pure `requests`-based client. The browser work happens on Peak's side; you send the sitekey and URL and get a token (or a `cf_clearance` cookie for the 5s challenge) back.
 
 **Does it handle the 5s "Just a moment" page too?**
-Yes. When the response is the interstitial rather than a Turnstile widget, the package calls Peak's `cloudflare5stask`, sets the returned `cf_clearance` cookie (and user-agent) on the session, and re-requests the original URL.
+Yes, when you give it a proxy. When the response is the interstitial rather than a Turnstile widget, the package calls Peak's `cloudflare5stask`, sets the returned `cf_clearance` cookie (and user-agent) on the session, and re-requests the original URL. Peak requires a proxy for that task, and Cloudflare only honours the cookie from the IP that earned it, so pass `proxy=` or set `scraper.proxies`. With no proxy the package raises `PeakError` and makes no solve call.
 
 **Will it loop forever if a solve fails?**
 No. Solving is capped by `max_solve_attempts` (default 3). After that the last response is returned as-is so you can inspect it.
@@ -187,6 +189,9 @@ No. Solving is capped by `max_solve_attempts` (default 3). After that the last r
 The package raises `PeakError` with a string you can grep for, or hands you back the challenge page when it gives up. Each case, and the two failures that show up after a solve, has a longer write-up on the Peak blog.
 
 - **`PeakError: No Peak API key.`** None of the three sources above had a key. Keys start with `pk_`; the free one comes from the [dashboard](https://peak.fo/?utm_source=github&utm_medium=readme&utm_campaign=packages&utm_content=cloudscraper-turnstile).
+- **`PeakError: Missing required fields: sitekey, url, proxy`.** You are on 0.2.2 or older and hit a Turnstile page with no proxy set. Those versions sent the proxied task every time, and Peak's API refuses that task when the proxy is absent. Run `pip install -U cloudscraper-turnstile`: 0.2.3 sends the proxyless task when there is no proxy.
+- **`PeakError: Solve failed - please try again` on every Turnstile page.** 0.2.2 and older read the challenge form's `action="/..."` URL as the Turnstile `action` parameter and sent it to Peak, which made the solve fail. 0.2.3 reads the action only from `data-action` or a `render()` call. Upgrade. Peak does not bill a failed solve.
+- **`PeakError: The Cloudflare 5s challenge needs a proxy.`** The response was the "Just a moment" interstitial and the scraper has no proxy. Pass `create_scraper(proxy="http://user:pass@ip:port")` or set `scraper.proxies`. Older versions showed this as `Missing required fields: url, proxy`.
 - **`PeakError: Peak request failed: ...`** The HTTP call to `api.peak.fo` itself failed: a DNS or TLS error, a proxy that refused the connection, or a timeout. The `proxy=` you pass is forwarded to Peak for the solve, not used for this call; check your own network path first.
 - **`PeakError: <error text from Peak>`** Peak answered with `success: false`. The text is Peak's own reason, for example an exhausted balance or a sitekey the solver could not clear. The [Cloudflare Turnstile error codes](https://blog.peak.fo/cloudflare-turnstile-error-codes/) post covers the widget-side codes (110200, 300030, 600010 and friends) that often sit behind a failed solve.
 - **`scraper.get()` returns the challenge HTML with no exception.** The solve ran up to `max_solve_attempts` times (default 3) and the site still served a challenge, so the last response comes back as-is. Pass `debug=True` to `create_scraper` to print each attempt. The usual cause is an egress mismatch: Cloudflare ties `cf_clearance` to the IP and User-Agent that earned it, so a clearance solved from Peak's network and replayed from yours gets refused. Pass `proxy=` (or set `scraper.proxies`) so the solve and the crawl share one IP. [Cloudflare Turnstile 403](https://blog.peak.fo/cloudflare-turnstile-403-scraper-fix/) walks through the fix.

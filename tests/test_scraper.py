@@ -34,6 +34,7 @@ from cloudscraper_turnstile.detect import (
     is_turnstile_challenge,
 )
 from cloudscraper_turnstile.peak import (
+    PeakError,
     build_cloudflare5s_payload,
     build_turnstile_payload,
 )
@@ -206,6 +207,21 @@ class DetectionTests(unittest.TestCase):
     def test_extract_sitekey(self):
         self.assertEqual(extract_sitekey(TURNSTILE_HTML), SITEKEY)
 
+    def test_form_action_is_not_the_turnstile_action(self):
+        # The challenge form's action="/..." URL must never reach Peak as the
+        # Turnstile action: the solve fails when it does.
+        html = (
+            '<form action="/cdn-cgi/challenge-platform/verify" method="POST">'
+            '<div class="cf-turnstile" data-sitekey="%s"></div></form>' % SITEKEY
+        )
+        self.assertNotIn("action", extract_turnstile_fields(html))
+
+    def test_data_action_and_render_action_are_read(self):
+        attr = '<div class="cf-turnstile" data-sitekey="%s" data-action="login"></div>' % SITEKEY
+        self.assertEqual(extract_turnstile_fields(attr)["action"], "login")
+        js = "turnstile.render('#w', {sitekey: '%s', action: 'signup_form'})" % SITEKEY
+        self.assertEqual(extract_turnstile_fields(js)["action"], "signup_form")
+
     def test_extract_fields(self):
         fields = extract_turnstile_fields(TURNSTILE_HTML)
         self.assertEqual(fields["sitekey"], SITEKEY)
@@ -217,14 +233,24 @@ class DetectionTests(unittest.TestCase):
 class PayloadTests(unittest.TestCase):
     def test_turnstile_payload_shape(self):
         payload = build_turnstile_payload(SITEKEY, TARGET_URL)
-        self.assertEqual(payload["task_type"], "turnstiletask")
+        # No proxy: the proxyless task, the only one Peak accepts without one.
+        self.assertEqual(payload["task_type"], "turnstiletaskproxyless")
         self.assertEqual(payload["sitekey"], SITEKEY)
         self.assertEqual(payload["url"], TARGET_URL)
         self.assertNotIn("proxy", payload)
 
     def test_turnstile_payload_proxy(self):
         payload = build_turnstile_payload(SITEKEY, TARGET_URL, proxy="http://p:1")
+        self.assertEqual(payload["task_type"], "turnstiletask")
         self.assertEqual(payload["proxy"], "http://p:1")
+
+    def test_cloudflare5s_without_proxy_raises_before_any_call(self):
+        client = PeakClient(api_key="pk_test")
+        with mock.patch.object(PeakClient, "_post") as mock_post:
+            with self.assertRaises(PeakError) as ctx:
+                client.solve_cloudflare5s(TARGET_URL)
+        self.assertIn("needs a proxy", str(ctx.exception))
+        mock_post.assert_not_called()
 
     def test_turnstile_payload_appid_absent_by_default(self):
         payload = build_turnstile_payload(SITEKEY, TARGET_URL)
@@ -345,7 +371,7 @@ class RequestFlowTests(unittest.TestCase):
         # (c) Peak was called with the correct Turnstile body.
         self.assertTrue(mock_post.called)
         payload = mock_post.call_args[0][0]
-        self.assertEqual(payload["task_type"], "turnstiletask")
+        self.assertEqual(payload["task_type"], "turnstiletaskproxyless")
         self.assertEqual(payload["sitekey"], SITEKEY)
         self.assertEqual(payload["url"], TARGET_URL)
 
@@ -368,13 +394,14 @@ class RequestFlowTests(unittest.TestCase):
             with mock.patch.object(
                 PeakClient, "_post", return_value=FIVES_OK
             ) as mock_post:
-                scraper = self._scraper()
+                scraper = self._scraper(proxy="http://user:pass@10.0.0.1:8080")
                 resp = scraper.get(TARGET_URL)
 
-        # (d) Peak was called with the 5s task_type (no sitekey).
+        # (d) Peak was called with the 5s task_type (no sitekey) and the proxy.
         payload = mock_post.call_args[0][0]
         self.assertEqual(payload["task_type"], "cloudflare5stask")
         self.assertNotIn("sitekey", payload)
+        self.assertEqual(payload["proxy"], "http://user:pass@10.0.0.1:8080")
 
         # cf_clearance cookie + returned UA are now on the session.
         self.assertEqual(scraper.cookies.get("cf_clearance"), CLEAR_TOKEN)
@@ -383,6 +410,17 @@ class RequestFlowTests(unittest.TestCase):
         # Re-requested the original URL and returned the real page.
         self.assertEqual(transport.calls[1][1], TARGET_URL)
         self.assertIn("Welcome", resp.text)
+
+    def test_interstitial_5s_without_proxy_raises(self):
+        transport = scripted_transport(
+            FakeResponse(TARGET_URL, 503, INTERSTITIAL_HTML),
+        )
+        with mock.patch.object(requests.Session, "request", transport):
+            with mock.patch.object(PeakClient, "_post") as mock_post:
+                scraper = self._scraper()
+                with self.assertRaises(PeakError):
+                    scraper.get(TARGET_URL)
+        mock_post.assert_not_called()
 
     def test_proxy_forwarded_to_peak(self):
         transport = scripted_transport(
@@ -398,6 +436,7 @@ class RequestFlowTests(unittest.TestCase):
                 scraper.get(TARGET_URL)
         payload = mock_post.call_args[0][0]
         self.assertEqual(payload["proxy"], proxy)
+        self.assertEqual(payload["task_type"], "turnstiletask")
 
     def test_session_proxy_used_when_not_explicit(self):
         transport = scripted_transport(
