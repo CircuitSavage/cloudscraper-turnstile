@@ -18,7 +18,7 @@ from urllib.parse import urljoin
 import requests
 
 from . import detect
-from .peak import PeakClient, PeakError
+from .peak import PeakClient, PeakError, PeakProxyError
 
 __all__ = [
     "CloudScraper",
@@ -26,6 +26,7 @@ __all__ = [
     "resolve_api_key",
     "resolve_app_id",
     "PeakError",
+    "PeakProxyError",
 ]
 
 # Cloudflare challenge forms carry these hidden fields; we resubmit the form

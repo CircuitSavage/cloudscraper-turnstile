@@ -22,6 +22,7 @@ from .detect import (
 from .peak import (
     PeakClient,
     PeakError,
+    PeakProxyError,
     build_cloudflare5s_payload,
     build_turnstile_payload,
 )
@@ -32,7 +33,7 @@ from .scraper import (
     resolve_app_id,
 )
 
-__version__ = "0.2.3"
+__version__ = "0.2.4"
 
 __all__ = [
     "create_scraper",
@@ -41,6 +42,7 @@ __all__ = [
     "resolve_app_id",
     "PeakClient",
     "PeakError",
+    "PeakProxyError",
     "build_turnstile_payload",
     "build_cloudflare5s_payload",
     "is_cloudflare_challenge",

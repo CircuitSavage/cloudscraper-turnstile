@@ -9,12 +9,13 @@ cloudscraper drop-in always has it).
 from __future__ import annotations
 
 from typing import Optional
+from urllib.parse import urlsplit
 
 import requests
 
 DEFAULT_API_URL = "https://api.peak.fo/solve"
 USER_AGENT = (
-    "cloudscraper-turnstile/0.2.3 "
+    "cloudscraper-turnstile/0.2.4 "
     "(+https://github.com/CircuitSavage/cloudscraper-turnstile)"
 )
 
@@ -35,8 +36,74 @@ NO_PROXY_5S_MESSAGE = (
 )
 
 
+STATUS_URL = "https://t.me/peakfostatus"
+
+
 class PeakError(RuntimeError):
-    """Raised when Peak cannot solve the challenge or the call fails."""
+    """Raised when Peak cannot solve the challenge or the call fails.
+
+    ``error_code`` is the API's code (``"timeout"``, ``"proxy_error"``,
+    ``"missing_fields"`` ...), ``status_code`` the HTTP status and
+    ``task_id`` the id Peak gave the task. Each is ``None`` when Peak sent
+    none, or when the error was raised before any request went out.
+    """
+
+    def __init__(self, message, error_code=None, status_code=None, task_id=None):
+        super().__init__(message)
+        self.error_code = error_code
+        self.status_code = status_code
+        self.task_id = task_id
+
+
+class PeakProxyError(PeakError):
+    """Peak answered ``proxy_error``: it could not connect through a proxy.
+
+    ``proxy_sent`` says whether the solve carried a proxy. With one, swap the
+    proxy and retry. Without one the proxy that failed is Peak's own, so
+    swapping yours changes nothing.
+    """
+
+    def __init__(self, message, proxy_sent=False, **kwargs):
+        super().__init__(message, **kwargs)
+        self.proxy_sent = proxy_sent
+
+
+def _proxy_host(proxy):
+    """Return ``host:port`` of a proxy URL with the credentials left out."""
+    try:
+        parts = urlsplit(proxy if "://" in proxy else "//" + proxy)
+        host, port = parts.hostname, parts.port
+    except (ValueError, AttributeError, TypeError):
+        return None
+    if not host:
+        return None
+    return f"{host}:{port}" if port else host
+
+
+def _error_from_reply(result, status_code, proxy):
+    """Turn a ``success: false`` reply into the matching exception."""
+    text = result.get("error") or "Peak solve failed"
+    fields = {
+        "error_code": result.get("error_code"),
+        "status_code": status_code,
+        "task_id": result.get("task_id"),
+    }
+    if fields["error_code"] != "proxy_error":
+        return PeakError(text, **fields)
+    if proxy:
+        host = _proxy_host(proxy)
+        which = f"your proxy ({host})" if host else "your proxy"
+        hint = (
+            f"Peak could not connect through {which}. Test it with curl -x "
+            "from your own machine, then retry with one that answers."
+        )
+    else:
+        hint = (
+            "This solve sent no proxy, so the proxy that failed is Peak's own. "
+            f"A different proxy of yours will not help. Check {STATUS_URL} "
+            "and retry later."
+        )
+    return PeakProxyError(f"{text}. {hint}", proxy_sent=bool(proxy), **fields)
 
 
 def build_turnstile_payload(
@@ -121,6 +188,8 @@ class PeakClient:
         # Optional Peak app id for developer revenue share; forwarded as appId
         # on every solve. Only affects who is credited, never the solve result.
         self.app_id = app_id
+        # HTTP status of the last reply from Peak, copied onto errors.
+        self._last_status = None
 
     def _post(self, payload: dict) -> dict:
         """Send the payload to Peak and return the parsed JSON response.
@@ -141,19 +210,30 @@ class PeakClient:
             )
         except requests.RequestException as exc:  # pragma: no cover - network
             raise PeakError(f"Peak request failed: {exc}") from exc
+        self._last_status = resp.status_code
         try:
             return resp.json()
         except ValueError as exc:  # pragma: no cover - defensive
             raise PeakError(
-                f"Peak returned non-JSON response: {resp.text!r}"
+                f"Peak returned non-JSON response: {resp.text!r}",
+                status_code=resp.status_code,
             ) from exc
 
-    def _check(self, result: dict) -> dict:
+    def _check(self, result: dict, proxy: Optional[str] = None) -> dict:
+        status = self._last_status
+        if not isinstance(result, dict):
+            raise PeakError(
+                f"Peak returned an unexpected reply: {result!r}", status_code=status
+            )
         if not result.get("success"):
-            raise PeakError(result.get("error") or "Peak solve failed")
+            raise _error_from_reply(result, status, proxy)
         data = result.get("data")
         if not data:
-            raise PeakError("Peak response missing data")
+            raise PeakError(
+                "Peak response missing data",
+                status_code=status,
+                task_id=result.get("task_id"),
+            )
         return data
 
     def solve_turnstile(
@@ -168,18 +248,21 @@ class PeakClient:
     ) -> str:
         """Solve a Turnstile challenge and return the token string.
 
-        Raises :class:`PeakError` on failure.
+        Raises :class:`PeakError` on failure, and its subclass
+        :class:`PeakProxyError` when Peak reports ``proxy_error``.
         """
+        proxy = proxy or self.proxy
         payload = build_turnstile_payload(
             sitekey,
             url,
-            proxy=proxy or self.proxy,
+            proxy=proxy,
             cdata=cdata,
             action=action,
             pagedata=pagedata,
             app_id=app_id or self.app_id,
         )
-        data = self._check(self._post(payload))
+        self._last_status = None
+        data = self._check(self._post(payload), proxy)
         token = data.get("token")
         if not token:
             raise PeakError("Peak response missing data.token")
@@ -201,4 +284,5 @@ class PeakClient:
         payload = build_cloudflare5s_payload(
             url, proxy=proxy, app_id=app_id or self.app_id
         )
-        return self._check(self._post(payload))
+        self._last_status = None
+        return self._check(self._post(payload), proxy)
